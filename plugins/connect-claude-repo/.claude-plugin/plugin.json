@@ -1,0 +1,9 @@
+{
+  "name": "connect-claude-repo",
+  "description": "Connect Claude Code to the official Anthropic plugins repository. Browse the marketplace, discover available plugins, and get guidance on installing and contributing to the Claude Code plugin ecosystem.",
+  "version": "1.0.0",
+  "author": {
+    "name": "Anthropic",
+    "email": "support@anthropic.com"
+  }
+}
