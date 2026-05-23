@@ -23,8 +23,8 @@ This repository is Anthropic's official curated plugin marketplace for Claude Co
 │       ├── scan-plugins.yml          # AI-driven policy scan (required check)
 │       ├── validate-frontmatter.yml  # YAML frontmatter validation
 │       └── validate-plugins.yml      # Plugin structure validation
-├── plugins/                    # Internal plugins (Anthropic-maintained, 37 plugins)
-│   ├── example-plugin/         # Reference implementation — read this first
+├── plugins/                    # Internal plugins (Anthropic-maintained, 36 in marketplace + example-plugin)
+│   ├── example-plugin/         # Reference implementation — not registered in marketplace
 │   └── plugin-dev/             # Toolkit for building new plugins
 └── external_plugins/           # Vendored external plugins (15 plugins)
 ```
@@ -43,7 +43,8 @@ plugin-name/
 │   └── skill-name/
 │       └── SKILL.md            # Required skill definition
 ├── agents/                     # Agent definitions (*.md)
-├── hooks/                      # Lifecycle hooks
+├── hooks/
+│   └── hooks.json              # Lifecycle hook registrations
 └── README.md
 ```
 
@@ -58,6 +59,48 @@ Minimal required fields:
   "author": { "name": "Author Name", "email": "..." }
 }
 ```
+
+### Hooks (`hooks/hooks.json`)
+
+Plugins that need to react to Claude Code lifecycle events register them in `hooks/hooks.json`:
+
+```json
+{
+  "description": "Human-readable description of what the hooks do",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/handler.py\"",
+            "timeout": 10
+          }
+        ],
+        "matcher": "Edit|Write|MultiEdit"
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh\""
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Supported lifecycle events: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`.
+
+- `matcher` (optional): pipe-separated regex applied to the tool name for `PreToolUse`/`PostToolUse` (e.g. `"Edit|Write|MultiEdit"`). Omit to run on every tool call.
+- `timeout` (optional): seconds before the hook command is killed (default varies; explicit values in use are 10 s).
+- `${CLAUDE_PLUGIN_ROOT}` is substituted with the plugin's install directory at runtime.
+
+The policy scan flags any `UserPromptSubmit`, `PreToolUse`, or `PostToolUse` hook that runs unconditionally (no project-relevance gate) as a broad-scope hook, which is a blocking policy failure.
 
 ### Skills vs Commands
 
@@ -81,19 +124,42 @@ The registry is the single source of truth for what the plugin system serves. Ea
 
 | Type | Example | Count |
 |------|---------|-------|
-| Local path | `"./plugins/agent-sdk-dev"` | ~50 |
-| Git URL (root) | `{"source":"url","url":"https://...","sha":"abc123"}` | ~104 |
-| Git subdirectory | `{"source":"git-subdir","url":"...","path":"plugins/foo","ref":"main","sha":"abc"}` | ~47 |
-| GitHub repo | `{"source":"github","repo":"owner/repo","commit":"abc","sha":"abc"}` | ~2 |
+| Local path | `"./plugins/agent-sdk-dev"` | 50 |
+| Git URL (root) | `{"source":"url","url":"https://...","sha":"abc123"}` | 104 |
+| Git subdirectory | `{"source":"git-subdir","url":"...","path":"plugins/foo","ref":"main","sha":"abc"}` | 47 |
+| GitHub repo | `{"source":"github","repo":"owner/repo","commit":"abc","sha":"abc"}` | 2 |
 
 **SHA pinning is mandatory** for all externally-sourced entries. The `sha` field is a hard invariant enforced by `validate-plugins.yml` — a missing or unpinned SHA is a blocking error.
 
-Optional top-level entry fields: `category`, `homepage`, `tags`, `lspServers`, `strict`, `version`.
+Optional top-level marketplace entry fields: `category`, `homepage`, `tags`, `lspServers`, `strict`, `version`.
+
+The `lspServers` field wires a language server into Claude Code's LSP integration and is used by all 12 internal LSP plugins (clangd, csharp, gopls, jdtls, kotlin, lua, php, pyright, ruby, rust-analyzer, swift, typescript). Example shape:
+
+```json
+"lspServers": {
+  "clangd": {
+    "command": "clangd",
+    "args": ["--background-index"],
+    "extensionToLanguage": { ".cpp": "cpp", ".h": "c" },
+    "startupTimeout": 120000
+  }
+}
+```
 
 ## CI Workflows
 
 ### `validate-plugins.yml`
-Runs on every PR that touches ``.claude-plugin/`, `*/agents/`, `*/skills/`, or `*/commands/`. Uses the shared `anthropics/claude-plugins-community` action. SHA-pinned entries without a SHA fail with invariant I5 (hard error). I1/I3 are also hard; I8/I11 are currently warnings.
+Runs on every PR that touches `.claude-plugin/`, `*/agents/`, `*/skills/`, or `*/commands/`. Uses the shared `anthropics/claude-plugins-community` action. Enforced invariants:
+
+| Invariant | Rule | Severity |
+|-----------|------|----------|
+| I1 | `plugins[]` must be alphabetically sorted by `name` | hard |
+| I3 | `description` must be 10–2000 chars, no leading/trailing whitespace | hard |
+| I5 | Every external entry must have a 40-char lowercase hex `sha` | hard (blocking) |
+| I8 | Local-path source must exist and contain `.claude-plugin/plugin.json` | warning (for now) |
+| I11 | `name` must match `^[a-z0-9][a-z0-9-]{1,63}$` | warning (for now) |
+
+I8/I11 are currently set to `warn-invariants` because of 15 known vendored-path/name issues being cleaned up; tighten to hard after cleanup.
 
 ### `validate-frontmatter.yml`
 Runs Bun + `validate-frontmatter.ts` on changed `agents/`, `skills/*/SKILL.md`, and `commands/` files. Only runs on PRs from repo collaborators (external PRs are closed before this runs).
